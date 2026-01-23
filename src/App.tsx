@@ -1,4 +1,3 @@
-import type { ChangeEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DeviceType } from "@huggingface/transformers";
 import "./App.css";
@@ -21,7 +20,7 @@ import MediaFileCard from "@/components/MediaFileCard";
 import MediaComparisonSlider from "@/components/MediaComparisonSlider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -59,20 +58,6 @@ const INITIAL_OPTIONS: ImgProcUserOptions = {
   videoFormat: "gif",
 };
 
-type NumericOptionKey =
-  | "erosion"
-  | "dilation"
-  | "alphaStrength"
-  | "alphaThreshold";
-
-const normalizeNumericInput = (value: string) =>
-  value
-    .replace(/[０-９]/g, (s) => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
-    .replace(/[^0-9]/g, "");
-
-const clampValue = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
-
 const formatModelLabel = (id: string) =>
   (id.match(/\/(.+)/)?.[1] ?? id).replace(/-ONNX$/, "");
 
@@ -81,8 +66,8 @@ const createFileInfo = (file: File): FileInfo => {
     file.type === "image/gif"
       ? "gif"
       : file.type.startsWith("image/")
-      ? "image"
-      : "video";
+        ? "image"
+        : "video";
   const ext = { gif: "gif", image: "png", video: "webm" }[type];
 
   return {
@@ -101,10 +86,10 @@ function App() {
 
   const [modelId, setModelId] = useState<ModelId>(modelIds[0]);
   const [mattingModelId, setMattingModelId] = useState<MattingModelId>(
-    mattingModelIds[0]
+    mattingModelIds[0],
   );
   const [depthModelId, setDepthModelId] = useState<DepthModelId>(
-    depthModelIds[0]
+    depthModelIds[0],
   );
   const [device, setDevice] = useState<DeviceType>("webgpu");
   const [options, setOptions] = useState<ImgProcUserOptions>(INITIAL_OPTIONS);
@@ -118,7 +103,7 @@ function App() {
 
   const pendingFiles = useMemo(
     () => mediaFiles.filter((file) => file.status !== "completed"),
-    [mediaFiles]
+    [mediaFiles],
   );
 
   const isProcessing = stage === "processing";
@@ -129,7 +114,7 @@ function App() {
 
   const availableDevices = useMemo(
     () => Object.keys(MODELS[modelId].devices) as DeviceType[],
-    [modelId]
+    [modelId],
   );
 
   useEffect(() => {
@@ -155,10 +140,10 @@ function App() {
   const updateMediaFile = useCallback(
     (id: string, updates: Partial<FileInfo>) => {
       setMediaFiles((prev) =>
-        prev.map((file) => (file.id === id ? { ...file, ...updates } : file))
+        prev.map((file) => (file.id === id ? { ...file, ...updates } : file)),
       );
     },
-    []
+    [],
   );
 
   const resetFileStatus = useCallback(() => {
@@ -169,7 +154,7 @@ function App() {
         result: null,
         error: undefined,
         progress: undefined,
-      }))
+      })),
     );
   }, []);
 
@@ -177,7 +162,7 @@ function App() {
     async (
       file: FileInfo,
       userOptions: ImgProcUserOptions,
-      signal: AbortSignal
+      signal: AbortSignal,
     ): Promise<BackgroundRemovalResult> => {
       setStage("processing");
       setMessage("Processing...");
@@ -186,7 +171,7 @@ function App() {
 
         if (file.file.type.startsWith("image/gif")) {
           return await processGif(file.file, userOptions, signal, (progress) =>
-            updateMediaFile(file.id, { progress: progress || undefined })
+            updateMediaFile(file.id, { progress: progress || undefined }),
           );
         }
         if (file.file.type.startsWith("video/")) {
@@ -195,7 +180,7 @@ function App() {
             userOptions,
             signal,
             (progress) =>
-              updateMediaFile(file.id, { progress: progress || undefined })
+              updateMediaFile(file.id, { progress: progress || undefined }),
           );
         }
         return await processImage(file.file, userOptions, signal);
@@ -205,7 +190,7 @@ function App() {
         setMessage("Ready");
       }
     },
-    [updateMediaFile]
+    [updateMediaFile],
   );
 
   const addFiles = useCallback(
@@ -213,7 +198,7 @@ function App() {
       if (uploadDisabled) return;
 
       const accepted = files.filter((file) =>
-        /image\/|video\//.test(file.type)
+        /image\/|video\//.test(file.type),
       );
       if (!accepted.length) return;
 
@@ -221,7 +206,7 @@ function App() {
       setMediaFiles((prev) => [...prev, ...newFiles]);
       setErrorMsg(null);
     },
-    [uploadDisabled]
+    [uploadDisabled],
   );
 
   const handleCancel = useCallback(() => {
@@ -235,8 +220,8 @@ function App() {
       prev.map((file) =>
         file.status !== "completed"
           ? { ...file, status: "pending", progress: undefined }
-          : file
-      )
+          : file,
+      ),
     );
   }, []);
 
@@ -259,7 +244,7 @@ function App() {
           const total = (progress.total / 1024 / 1024).toFixed(1);
           const percent = ((progress.loaded / progress.total) * 100).toFixed(0);
           setMessage(
-            `Loading ${label}... ${progress.file} ${loaded} MB / ${total} MB (${percent}%)`
+            `Loading ${label}... ${progress.file} ${loaded} MB / ${total} MB (${percent}%)`,
           );
         };
 
@@ -269,21 +254,21 @@ function App() {
           modelId,
           device,
           undefined,
-          createLoadingCallback("model")
+          createLoadingCallback("model"),
         );
         await manager.loadModel(
           "mattingModel",
           mattingModelId,
           device,
           undefined,
-          createLoadingCallback("matting model")
+          createLoadingCallback("matting model"),
         );
         await manager.loadModel(
           "depthModel",
           depthModelId,
           device,
           undefined,
-          createLoadingCallback("depth model")
+          createLoadingCallback("depth model"),
         );
         setStage("ready");
         setMessage("Ready");
@@ -349,7 +334,7 @@ function App() {
       modelId,
       options,
       updateMediaFile,
-    ]
+    ],
   );
 
   const handleReRun = useCallback(() => {
@@ -384,10 +369,10 @@ function App() {
   }, [addFiles]);
 
   const hasCompletedFiles = mediaFiles.some(
-    (file) => file.status === "completed"
+    (file) => file.status === "completed",
   );
   const completedCount = mediaFiles.filter(
-    (file) => file.status === "completed"
+    (file) => file.status === "completed",
   ).length;
 
   const handleDownloadZip = useCallback(async () => {
@@ -411,17 +396,6 @@ function App() {
     link.click();
     URL.revokeObjectURL(url);
   }, [mediaFiles]);
-
-  const handleNumericOptionChange = useCallback(
-    (key: NumericOptionKey, min: number, max: number) =>
-      (event: ChangeEvent<HTMLInputElement>) => {
-        const numericString = normalizeNumericInput(event.target.value);
-        const parsed = numericString ? Number(numericString) : min;
-        const clamped = clampValue(parsed, min, max);
-        setOptions((prev) => ({ ...prev, [key]: clamped }));
-      },
-    []
-  );
 
   const handleInvertChange = useCallback((checked: boolean) => {
     setOptions((prev) => ({ ...prev, invertGrayscale: checked }));
@@ -509,8 +483,8 @@ function App() {
                       stage === "error"
                         ? "text-rose-600"
                         : stage === "ready"
-                        ? "text-emerald-600"
-                        : "text-slate-500"
+                          ? "text-emerald-600"
+                          : "text-slate-500"
                     }`}
                   >
                     {statusMessage}
@@ -609,28 +583,30 @@ function App() {
                       <Label htmlFor="erosion" className="text-xs">
                         Erosion
                       </Label>
-                      <Input
+                      <NumberInput
                         id="erosion"
-                        type="number"
                         min={0}
                         max={100}
+                        stepper={1}
                         value={options.erosion}
-                        onChange={handleNumericOptionChange("erosion", 0, 100)}
-                        className="w-full"
+                        onValueChange={(v) =>
+                          setOptions((prev) => ({ ...prev, erosion: v ?? 0 }))
+                        }
                       />
                     </div>
                     <div className="w-20 space-y-2">
                       <Label htmlFor="dilation" className="text-xs">
                         Dilation
                       </Label>
-                      <Input
+                      <NumberInput
                         id="dilation"
-                        type="number"
                         min={0}
                         max={100}
+                        stepper={1}
                         value={options.dilation}
-                        onChange={handleNumericOptionChange("dilation", 0, 100)}
-                        className="w-full"
+                        onValueChange={(v) =>
+                          setOptions((prev) => ({ ...prev, dilation: v ?? 0 }))
+                        }
                       />
                     </div>
                   </div>
@@ -643,18 +619,18 @@ function App() {
                       <Label htmlFor="depthStrength" className="text-xs">
                         Strength
                       </Label>
-                      <Input
+                      <NumberInput
                         id="depthStrength"
-                        type="number"
                         min={0}
                         max={100}
+                        stepper={1}
                         value={options.alphaStrength}
-                        onChange={handleNumericOptionChange(
-                          "alphaStrength",
-                          0,
-                          100
-                        )}
-                        className="w-full"
+                        onValueChange={(v) =>
+                          setOptions((prev) => ({
+                            ...prev,
+                            alphaStrength: v ?? 0,
+                          }))
+                        }
                       />
                     </div>
                     <div className="flex items-center gap-3 pt-6">
@@ -662,10 +638,11 @@ function App() {
                         id="invertGrayscale"
                         checked={options.invertGrayscale}
                         onCheckedChange={handleInvertChange}
+                        className="cursor-pointer"
                       />
                       <Label
                         htmlFor="invertGrayscale"
-                        className="text-xs text-muted-foreground"
+                        className="text-xs cursor-pointer text-muted-foreground"
                       >
                         Invert Grayscale
                       </Label>
@@ -700,19 +677,19 @@ function App() {
                       <Label htmlFor="alphaThreshold" className="text-xs">
                         Alpha Threshold
                       </Label>
-                      <Input
+                      <NumberInput
                         id="alphaThreshold"
-                        type="number"
                         min={0}
                         max={255}
+                        stepper={1}
                         value={options.alphaThreshold}
-                        onChange={handleNumericOptionChange(
-                          "alphaThreshold",
-                          0,
-                          255
-                        )}
+                        onValueChange={(v) =>
+                          setOptions((prev) => ({
+                            ...prev,
+                            alphaThreshold: v ?? 0,
+                          }))
+                        }
                         disabled={disableAlphaThreshold}
-                        className="w-full"
                       />
                     </div>
                   </div>
@@ -827,7 +804,10 @@ function App() {
 
         {previewFile && previewFile.result && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm">
-            <div className="fixed inset-0" onClick={() => setPreviewFile(null)}>
+            <div
+              className="fixed inset-0 cursor-pointer"
+              onClick={() => setPreviewFile(null)}
+            >
               <Button
                 size="icon"
                 variant="ghost"

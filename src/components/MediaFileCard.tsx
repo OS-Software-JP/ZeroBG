@@ -86,7 +86,7 @@ export function MediaFileCard({
       </CardHeader>
       <CardContent className="space-y-3">
         <div
-          className={`relative aspect-square w-full overflow-hidden rounded-lg border ${cardBorderClass}`}
+          className={`relative aspect-square w-full overflow-hidden rounded-lg border ${cardBorderClass} ${info.status === "completed" ? "cursor-pointer" : ""}`}
           onClick={handlePreview}
         >
           {info.status === "processing" ? (

@@ -1,12 +1,9 @@
 // src/lib/fileHandlers.ts
 
 import { RawImage } from "@huggingface/transformers";
-import { decode, decodeFrames } from "modern-gif";
-import workerUrl from "modern-gif/worker?url";
-import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { toBlobURL } from "@ffmpeg/util";
 import type { BackgroundRemovalResult, ImgProcUserOptions } from "../types";
 import { removeBackground } from "./coreProcessor";
+import { decodeGifAsync, GifEncoderWorker } from "./gif";
 import {
   Output,
   WebMOutputFormat,
@@ -18,21 +15,6 @@ import {
   CanvasSink,
   BlobSource,
 } from "mediabunny";
-
-let ffmpeg: FFmpeg | null = null;
-
-const loadFFmpeg = async (): Promise<FFmpeg> => {
-  if (ffmpeg) {
-    return ffmpeg;
-  }
-  ffmpeg = new FFmpeg();
-  const baseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
-  await ffmpeg.load({
-    coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
-    wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
-  });
-  return ffmpeg;
-};
 
 // 静止画像を処理
 export const processImage = async (
@@ -65,7 +47,8 @@ export const processImage = async (
 const initMediabunnyOutput = async (
   width: number,
   height: number,
-  fps: number
+  fps: number,
+  maximumPacketCount: number
 ) => {
   // キャンバスを準備
   const recCanvas = document.createElement("canvas");
@@ -86,50 +69,26 @@ const initMediabunnyOutput = async (
   });
   output.addVideoTrack(source, {
     frameRate: fps,
-    maximumPacketCount: frames.length,
+    maximumPacketCount,
   });
   await output.start();
 
   return { ctx, output, source };
 };
 
-// FFmpeg初期化
-const initFFmpeg = async () => {
-  const ffmpeg = await loadFFmpeg();
-  // 一時ファイル削除
-  for (const f of await ffmpeg.listDir("tmp")) {
-    if (!f.isDir) await ffmpeg.deleteFile(`tmp/${f.name}`);
-  }
-};
-
-// FFmpegでGIFエンコード
-const encodeGif = async (fps: number, alphaThreshold: number) => {
-  const ffmpeg = await loadFFmpeg();
-  const outputGifFileName = "tmp/output.gif";
-  await ffmpeg.exec([
-    "-framerate",
-    fps.toString(),
-    "-i",
-    "tmp/output_frame-%04d.png",
-    "-filter_complex",
-    `[0:v] split [a][b];[a] palettegen [p];[b][p] paletteuse=dither=sierra2_4a:alpha_threshold=${alphaThreshold}`,
-    "-loop",
-    "0",
-    outputGifFileName,
-  ]);
-
-  const outputData = (await ffmpeg.readFile(
-    outputGifFileName
-  )) as Uint8Array<ArrayBuffer>;
-  const blob = new Blob([outputData], { type: "image/gif" });
-  const url = URL.createObjectURL(blob);
-
-  // 一時ファイル削除
-  for (const f of await ffmpeg.listDir("tmp")) {
-    if (!f.isDir) await ffmpeg.deleteFile(`tmp/${f.name}`);
-  }
-
-  return { blob, url };
+const drawRawImage = (
+  ctx: CanvasRenderingContext2D,
+  image: RawImage
+) => {
+  const pixels =
+    image.data.buffer instanceof ArrayBuffer
+      ? new Uint8ClampedArray(
+          image.data.buffer,
+          image.data.byteOffset,
+          image.data.byteLength
+        )
+      : new Uint8ClampedArray(image.data);
+  ctx.putImageData(new ImageData(pixels, image.width, image.height), 0, 0);
 };
 
 // GIF -> GIF / Video
@@ -144,75 +103,93 @@ export const processGif = async (
   const isGif = options.videoFormat === "gif";
   const isWebm = options.videoFormat === "webm";
 
-  if (isGif) await initFFmpeg();
-
   const buffer = await file.arrayBuffer();
-  const gifInfo = decode(buffer);
-  const frames = await decodeFrames(buffer, { workerUrl });
+  const gifInfo = await decodeGifAsync(buffer, signal);
+  const frames = gifInfo.frames;
 
   if (frames.length === 0) {
     throw new Error("No frames found in GIF");
   }
 
-  // FPSを計算（GIFのdelayから）
-  const avgDelay = frames.reduce((sum, f) => sum + f.delay, 0) / frames.length;
-  const fps = Math.round(1000 / (avgDelay || 100)); // delayはミリ秒
-  const frameDur = 1 / fps;
+  const frameDelays = frames.map((frame) =>
+    frame.delay > 0 ? frame.delay : 100
+  );
+  const durationSeconds =
+    frameDelays.reduce((sum, delay) => sum + delay, 0) / 1000;
+  const fps = Math.max(1, Math.round(frames.length / durationSeconds));
+  const gifEncoder = isGif
+    ? new GifEncoderWorker(gifInfo.width, gifInfo.height, {
+        alphaThreshold: options.alphaThreshold,
+        loopCount: gifInfo.loopCount ?? 0,
+      })
+    : null;
 
   const { ctx, output, source } = isWebm
-    ? await initMediabunnyOutput(gifInfo.width, gifInfo.height, fps)
+    ? await initMediabunnyOutput(
+        gifInfo.width,
+        gifInfo.height,
+        fps,
+        frames.length
+      )
     : {};
 
-  for (let i = 0; i < frames.length; i++) {
-    signal.throwIfAborted();
-    const frame = frames[i];
-    const raw = new RawImage(frame.data, frame.width, frame.height, 4);
-    const rgbaOut = await removeBackground(raw, options);
+  let encodedGif: Uint8Array<ArrayBuffer> | undefined;
+  const onAbort = () => gifEncoder?.terminate(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    let timestamp = 0;
+    for (let i = 0; i < frames.length; i++) {
+      signal.throwIfAborted();
+      const frame = frames[i];
+      const frameDuration = frameDelays[i] / 1000;
+      const raw = new RawImage(frame.data, frame.width, frame.height, 4);
+      const rgbaOut = await removeBackground(raw, options);
 
-    if (isWebm) {
-      // キャンバスに描画
-      ctx?.clearRect(0, 0, frame.width, frame.height);
-      ctx?.drawImage(rgbaOut.toCanvas(), 0, 0);
+      if (isWebm) {
+        // キャンバスに描画
+        ctx?.clearRect(0, 0, frame.width, frame.height);
+        if (ctx) drawRawImage(ctx, rgbaOut);
 
-      // ビデオフレームとして追加
-      const timestamp = i * frameDur;
-      await source?.add(timestamp, frameDur);
+        // ビデオフレームとして追加
+        await source?.add(timestamp, frameDuration);
+      }
+      if (gifEncoder) await gifEncoder.addFrame(rgbaOut.data, frameDelays[i]);
+      timestamp += frameDuration;
+
+      setProgress({ current: i + 1, total: frames.length });
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => resolve(undefined))
+      );
     }
-
-    setProgress({ current: i + 1, total: frames.length });
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => resolve(undefined))
-    );
-
-    if (isGif) {
-      const ffmpeg = await loadFFmpeg();
-      const outputBlob = await rgbaOut.toBlob();
-      const outputBuffer = await outputBlob.arrayBuffer();
-      const frameNumber = i.toString().padStart(4, "0");
-      const outputFrameFileName = `tmp/output_frame-${frameNumber}.png`;
-      await ffmpeg.writeFile(outputFrameFileName, new Uint8Array(outputBuffer));
-    }
+    if (gifEncoder) encodedGif = await gifEncoder.finish();
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    gifEncoder?.terminate();
+    setProgress(null);
   }
 
-  setProgress(null);
-
-  let blob, url;
-  if (isGif) {
-    // FFmpegでGIFエンコード
-    ({ blob, url } = await encodeGif(fps, options.alphaStrength));
-  }
-
-  if (isWebm) {
-    // 最終化
-    await output?.finalize();
-    const mime = await output?.getMimeType();
-    blob = new Blob([output?.target.buffer!], { type: mime });
+  let blob: Blob | undefined;
+  let url: string | undefined;
+  if (encodedGif) {
+    blob = new Blob([encodedGif], { type: "image/gif" });
     url = URL.createObjectURL(blob);
   }
 
+  if (isWebm && output) {
+    // 最終化
+    await output.finalize();
+    const mime = await output.getMimeType();
+    const buffer = output.target.buffer;
+    if (!buffer) throw new Error("Failed to encode WebM output");
+    blob = new Blob([buffer], { type: mime });
+    url = URL.createObjectURL(blob);
+  }
+
+  if (!blob || !url) throw new Error("Failed to encode GIF/video output");
+
   return {
-    blob: blob!,
-    transparentDataUrl: url!,
+    blob,
+    transparentDataUrl: url,
     width: gifInfo.width,
     height: gifInfo.height,
     inferenceMs: Math.round(performance.now() - startTime),
@@ -233,8 +210,6 @@ export const processVideo = async (
   const isGif = options.videoFormat === "gif";
   const isWebm = options.videoFormat === "webm";
 
-  if (isGif) await initFFmpeg();
-
   const input = new Input({
     source: new BlobSource(file),
     formats: ALL_FORMATS,
@@ -254,69 +229,82 @@ export const processVideo = async (
   });
 
   const stats = await videoTrack.computePacketStats();
-  const fps = Math.round(stats.averagePacketRate || 30);
+  const fps = Math.max(1, Math.round(stats.averagePacketRate || 30));
   const frameNum = stats.packetCount;
   const frameDur = 1 / fps;
+  const gifEncoder = isGif
+    ? new GifEncoderWorker(videoTrack.displayWidth, videoTrack.displayHeight, {
+        alphaThreshold: options.alphaThreshold,
+      })
+    : null;
 
   const { ctx, output, source } = isWebm
     ? await initMediabunnyOutput(
         videoTrack.displayWidth,
         videoTrack.displayHeight,
-        fps
+        fps,
+        frameNum
       )
     : {};
 
   let processedCount = 0;
-  for await (const videoFrame of sink.canvases()) {
-    signal.throwIfAborted();
+  let encodedGif: Uint8Array<ArrayBuffer> | undefined;
+  const onAbort = () => gifEncoder?.terminate(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const videoFrame of sink.canvases()) {
+      signal.throwIfAborted();
 
-    // 透明化
-    const raw = RawImage.fromCanvas(videoFrame.canvas);
-    const rgbaOut = await removeBackground(raw, options);
+      // 透明化
+      const raw = RawImage.fromCanvas(videoFrame.canvas);
+      const rgbaOut = await removeBackground(raw, options);
 
-    if (isWebm) {
-      // 描画
-      ctx?.clearRect(0, 0, videoFrame.canvas.width, videoFrame.canvas.height);
-      ctx?.drawImage(rgbaOut.toCanvas(), 0, 0);
+      if (isWebm) {
+        // 描画
+        ctx?.clearRect(0, 0, videoFrame.canvas.width, videoFrame.canvas.height);
+        if (ctx) drawRawImage(ctx, rgbaOut);
 
-      // キャンバスの現在の絵を 1 フレームとして追加
-      await source?.add(videoFrame.timestamp, frameDur);
+        // キャンバスの現在の絵を 1 フレームとして追加
+        await source?.add(videoFrame.timestamp, frameDur);
+      }
+      if (gifEncoder) await gifEncoder.addFrame(rgbaOut.data, frameDur * 1000);
+      processedCount++;
+      setProgress({ current: processedCount, total: frameNum });
     }
-    if (isGif) {
-      const ffmpeg = await loadFFmpeg();
-      const outputBlob = await rgbaOut.toBlob();
-      const outputBuffer = await outputBlob.arrayBuffer();
-      const frameNumber = processedCount.toString().padStart(4, "0");
-      const outputFrameFileName = `tmp/output_frame-${frameNumber}.png`;
-      await ffmpeg.writeFile(outputFrameFileName, new Uint8Array(outputBuffer));
-    }
-    processedCount++;
-    setProgress({ current: processedCount, total: frameNum });
+    if (gifEncoder) encodedGif = await gifEncoder.finish();
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    gifEncoder?.terminate();
+    input.dispose();
+    setProgress(null);
   }
 
-  setProgress(null);
-
-  let blob, url;
-  if (isGif) {
-    // FFmpegでGIFエンコード
-    ({ blob, url } = await encodeGif(fps, options.alphaStrength));
-  }
-
-  if (isWebm) {
-    // 最終化
-    await output?.finalize();
-    const mime = await output?.getMimeType();
-    blob = new Blob([output?.target.buffer!], { type: mime });
+  let blob: Blob | undefined;
+  let url: string | undefined;
+  if (encodedGif) {
+    blob = new Blob([encodedGif], { type: "image/gif" });
     url = URL.createObjectURL(blob);
   }
 
+  if (isWebm && output) {
+    // 最終化
+    await output.finalize();
+    const mime = await output.getMimeType();
+    const buffer = output.target.buffer;
+    if (!buffer) throw new Error("Failed to encode WebM output");
+    blob = new Blob([buffer], { type: mime });
+    url = URL.createObjectURL(blob);
+  }
+
+  if (!blob || !url) throw new Error("Failed to encode GIF/video output");
+
   return {
-    blob: blob!,
-    transparentDataUrl: url!,
+    blob,
+    transparentDataUrl: url,
     width: videoTrack.displayWidth,
     height: videoTrack.displayHeight,
     inferenceMs: Math.round(performance.now() - startTime),
-    frameCount: frameNum,
+    frameCount: processedCount,
     type: isGif ? "gif" : "video",
   };
 };

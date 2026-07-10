@@ -111,14 +111,6 @@ const MediaComparisonSlider: React.FC<MediaComparisonSliderProps> = ({
   const secondPlayerRef = useRef<MediaBunnyPlayerHandle | null>(null);
   const [firstReady, setFirstReady] = useState(false);
   const [secondReady, setSecondReady] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [endedState, setEndedState] = useState<{
-    first: boolean;
-    second: boolean;
-  }>({
-    first: false,
-    second: false,
-  });
 
   const firstMediaType: MediaType = firstType || "image";
   const secondMediaType: MediaType = secondType || "image";
@@ -131,57 +123,64 @@ const MediaComparisonSlider: React.FC<MediaComparisonSliderProps> = ({
     }
   }, []);
 
-  const handleEnded = useCallback((which: "first" | "second") => {
-    setEndedState((prev) => {
-      if (prev[which]) {
-        return prev;
-      }
-      return { ...prev, [which]: true };
-    });
-  }, []);
+  useEffect(() => {
+    if (!firstReady || !secondReady) return;
 
-  const startSynchronizedPlayback = useCallback(async () => {
     const firstPlayer = firstPlayerRef.current;
     const secondPlayer = secondPlayerRef.current;
-
     if (!firstPlayer || !secondPlayer) return;
 
-    setEndedState({ first: false, second: false });
-    setIsPlaying(true);
+    const firstDuration = firstPlayer.getDuration();
+    const secondDuration = secondPlayer.getDuration();
+    const cycleDuration = Math.max(firstDuration, secondDuration);
+    let animationFrameId: number | null = null;
+    const startedAt = performance.now();
 
-    try {
-      await Promise.all([firstPlayer.seekTo(0), secondPlayer.seekTo(0)]);
-      await Promise.all([firstPlayer.play(), secondPlayer.play()]);
-    } catch (error) {
-      console.error("Failed to start synchronized playback:", error);
-      setIsPlaying(false);
-    }
-  }, []);
+    const renderPlayerAt = (
+      player: MediaBunnyPlayerHandle,
+      sharedTime: number,
+      mediaDuration: number
+    ) => {
+      player.renderAt(
+        mediaDuration > 0 ? Math.min(sharedTime, mediaDuration) : 0
+      );
+    };
 
-  useEffect(() => {
-    if (firstReady && secondReady && !isPlaying) {
-      void startSynchronizedPlayback();
-    }
-  }, [firstReady, secondReady, isPlaying, startSynchronizedPlayback]);
+    const renderFrame = (now: number) => {
+      const elapsed = (now - startedAt) / 1000;
+      const sharedTime = cycleDuration > 0 ? elapsed % cycleDuration : 0;
 
-  useEffect(() => {
-    if (endedState.first && endedState.second) {
-      setIsPlaying((playing) => (playing ? false : playing));
+      renderPlayerAt(firstPlayer, sharedTime, firstDuration);
+      renderPlayerAt(secondPlayer, sharedTime, secondDuration);
+
+      if (cycleDuration > 0) {
+        animationFrameId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    renderPlayerAt(firstPlayer, 0, firstDuration);
+    renderPlayerAt(secondPlayer, 0, secondDuration);
+    if (cycleDuration > 0) {
+      animationFrameId = requestAnimationFrame(renderFrame);
     }
-  }, [endedState]);
+
+    return () => {
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+      }
+    };
+  }, [firstReady, secondReady]);
 
   useEffect(() => {
     firstPlayerRef.current?.pause();
     secondPlayerRef.current?.pause();
     setFirstReady(false);
-    setIsPlaying(false);
   }, [firstMedia, firstMediaType]);
 
   useEffect(() => {
     firstPlayerRef.current?.pause();
     secondPlayerRef.current?.pause();
     setSecondReady(false);
-    setIsPlaying(false);
   }, [secondMedia, secondMediaType]);
 
   const handleMove = (clientX: number): void => {
@@ -238,9 +237,9 @@ const MediaComparisonSlider: React.FC<MediaComparisonSliderProps> = ({
         autoPlay={false}
         controls={false}
         loop={false}
+        externalClock
         style={mediaBaseStyle}
         onReady={() => handleReady(which)}
-        onEnded={() => handleEnded(which)}
       />
     );
   };

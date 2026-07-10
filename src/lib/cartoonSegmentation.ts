@@ -131,8 +131,8 @@ export async function processCartoonSegmentation(
     throw new Error(`Output keys not found`);
   }
 
-  let detsData = dets.data;
-  let masksData = masks.dims[0] === 1 ? masks.squeeze(0) : masks;
+  const detsData = dets.data;
+  const masksData = masks.dims[0] === 1 ? masks.squeeze(0) : masks;
 
   const numInstances = masksData.dims[0];
   const maskH = masksData.dims[1];

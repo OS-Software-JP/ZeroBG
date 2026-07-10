@@ -53,7 +53,7 @@ export async function removeBackground(
   if (!modelInstance) throw new Error("Model is not initialized.");
 
   // 大きすぎる場合などは事前にリサイズ
-  let resizedImg = await optimizeImageSize(origImg);
+  const resizedImg = await optimizeImageSize(origImg);
 
   // 入力画像に深度推定画像を合成する
   let blendedImage = resizedImg;

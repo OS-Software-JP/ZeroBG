@@ -1,6 +1,4 @@
-import { decode, decodeFrames, type DecodedFrame } from "modern-gif";
-import workerUrl from "modern-gif/worker?url";
-import type { WrappedCanvas } from "mediabunny";
+import { decodeGifAsync, type DecodedGifFrame } from "@/lib/gif";
 import type { CanvasFrameSink, SrcFormatHint, SrcType } from "./types";
 
 const GIF_HEADER_LENGTH = 6;
@@ -84,30 +82,22 @@ const get2dContext = (c: HTMLCanvasElement | OffscreenCanvas): Ctx2D => {
   return ctx;
 };
 
-const createGifWrappedFrames = (
-  decodedFrames: DecodedFrame[]
-): { frames: WrappedCanvas[]; totalDuration: number } => {
-  const frames: WrappedCanvas[] = [];
+type TimedGifFrame = {
+  frame: DecodedGifFrame;
+  timestamp: number;
+  duration: number;
+};
+
+const createGifTimeline = (
+  decodedFrames: DecodedGifFrame[]
+): { frames: TimedGifFrame[]; totalDuration: number } => {
+  const frames: TimedGifFrame[] = [];
   let timestamp = 0;
 
   for (const frame of decodedFrames) {
-    const canvas = createCanvas(frame.width, frame.height);
-
-    const ctx = get2dContext(canvas);
-    if (!ctx) {
-      throw new Error("Failed to acquire 2D context for GIF rendering.");
-    }
-
-    const imageData = new ImageData(
-      frame.data as Uint8ClampedArray<ArrayBuffer>,
-      frame.width,
-      frame.height
-    );
-    ctx.putImageData(imageData, 0, 0);
-
     const duration = ensureDelayMs(frame.delay) / 1000;
     frames.push({
-      canvas: canvas as HTMLCanvasElement | OffscreenCanvas,
+      frame,
       timestamp,
       duration,
     });
@@ -118,10 +108,58 @@ const createGifWrappedFrames = (
 };
 
 export class GifCanvasSink implements CanvasFrameSink {
-  private readonly frames: WrappedCanvas[];
+  private readonly frames: TimedGifFrame[];
+  private canvasPool: Array<HTMLCanvasElement | OffscreenCanvas> | null = null;
+  private contextPool: Ctx2D[] | null = null;
 
-  constructor(frames: WrappedCanvas[]) {
+  constructor(frames: TimedGifFrame[]) {
     this.frames = frames;
+  }
+
+  private ensureFramePool(width: number, height: number) {
+    if (!this.canvasPool || !this.contextPool) {
+      this.canvasPool = [
+        createCanvas(width, height),
+        createCanvas(width, height),
+      ];
+      this.contextPool = this.canvasPool.map(get2dContext);
+    }
+    return { canvases: this.canvasPool, contexts: this.contextPool };
+  }
+
+  private async *iterateFrames(fromIndex: number) {
+    const firstFrame = this.frames[fromIndex]?.frame;
+    if (!firstFrame) return;
+
+    // Keep only the displayed and prefetched frame canvases. Alternating
+    // between two slots prevents prefetching from mutating the displayed
+    // frame while avoiding a canvas allocation for every GIF frame or loop.
+    const { canvases, contexts } = this.ensureFramePool(
+      firstFrame.width,
+      firstFrame.height
+    );
+
+    for (let i = fromIndex; i < this.frames.length; i++) {
+      const { frame, timestamp, duration } = this.frames[i];
+      const slot = (i - fromIndex) % canvases.length;
+      const canvas = canvases[slot];
+      const ctx = contexts[slot];
+      if (canvas.width !== frame.width) canvas.width = frame.width;
+      if (canvas.height !== frame.height) canvas.height = frame.height;
+
+      const imageData = new ImageData(
+        frame.data as Uint8ClampedArray<ArrayBuffer>,
+        frame.width,
+        frame.height
+      );
+      ctx.putImageData(imageData, 0, 0);
+
+      yield {
+        canvas,
+        timestamp,
+        duration,
+      };
+    }
   }
 
   canvases(startTimestamp = 0) {
@@ -136,21 +174,12 @@ export class GifCanvasSink implements CanvasFrameSink {
     if (startIndex < 0) {
       startIndex = frames.length;
     }
-
-    return (async function* iterateFrames(
-      framesList: WrappedCanvas[],
-      fromIndex: number
-    ) {
-      for (let i = fromIndex; i < framesList.length; i++) {
-        yield framesList[i];
-      }
-    })(frames, Math.max(0, startIndex));
+    return this.iterateFrames(Math.max(0, startIndex));
   }
 }
 
 export type GifPlaybackContext = {
   sink: CanvasFrameSink;
-  frames: WrappedCanvas[];
   width: number;
   height: number;
   totalDuration: number;
@@ -159,18 +188,17 @@ export type GifPlaybackContext = {
 export const createGifPlaybackContext = async (
   buffer: ArrayBuffer
 ): Promise<GifPlaybackContext> => {
-  const gif = decode(buffer);
-  const decodedFrames = await decodeFrames(buffer, { workerUrl });
+  const gif = await decodeGifAsync(buffer);
+  const decodedFrames = gif.frames;
 
   if (!decodedFrames.length) {
     throw new Error("No frames found in GIF source.");
   }
 
-  const { frames, totalDuration } = createGifWrappedFrames(decodedFrames);
+  const { frames, totalDuration } = createGifTimeline(decodedFrames);
 
   return {
     sink: new GifCanvasSink(frames),
-    frames,
     width: gif.width,
     height: gif.height,
     totalDuration,

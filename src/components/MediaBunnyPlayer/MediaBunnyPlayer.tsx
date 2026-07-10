@@ -30,6 +30,7 @@ export type MediaBunnyPlayerProps = {
   volume?: number; // 0..1 initial volume (ignored if muted=true)
   loop?: boolean;
   controls?: boolean; // show built-in overlay controls (default true)
+  externalClock?: boolean; // render frames from renderAt() instead of an internal clock
   className?: string;
   style?: React.CSSProperties;
   onPlay?: () => void;
@@ -46,6 +47,7 @@ export type MediaBunnyPlayerHandle = {
   getCurrentTime: () => number;
   getDuration: () => number;
   isReady: () => boolean;
+  renderAt: (seconds: number) => void;
 };
 
 const MediaBunnyPlayer = React.forwardRef<
@@ -61,6 +63,7 @@ const MediaBunnyPlayer = React.forwardRef<
       volume: initialVolume = 0.3,
       loop = false,
       controls = true,
+      externalClock = false,
       className,
       style,
       onPlay,
@@ -133,6 +136,10 @@ const MediaBunnyPlayer = React.forwardRef<
     const asyncIdRef = useRef(0);
     const rafIdRef = useRef<number | null>(null);
     const intervalIdRef = useRef<number | null>(null);
+    const externalRenderPendingRef = useRef(false);
+    const requestedExternalTimeRef = useRef<number | null>(null);
+    const lastExternalTimeRef = useRef<number | null>(null);
+    const renderAtTimeRef = useRef<(seconds: number) => void>(() => {});
 
     const draggingProgressRef = useRef(false);
     const draggingVolumeRef = useRef(false);
@@ -401,13 +408,66 @@ const MediaBunnyPlayer = React.forwardRef<
       );
 
       const first = (await videoFrameIteratorRef.current.next()).value ?? null;
-      const second = (await videoFrameIteratorRef.current.next()).value ?? null;
-
-      nextFrameRef.current = second;
       if (first) {
         drawCanvas(first);
       }
+      nextFrameRef.current =
+        (await videoFrameIteratorRef.current.next()).value ?? null;
     };
+
+    const renderAtTime = (seconds: number) => {
+      if (!externalClock || !readyRef.current) return;
+
+      const total = totalDurationRef.current;
+      requestedExternalTimeRef.current = Math.max(
+        0,
+        Math.min(seconds, total || seconds)
+      );
+      if (externalRenderPendingRef.current) return;
+
+      externalRenderPendingRef.current = true;
+      void (async () => {
+        try {
+          while (requestedExternalTimeRef.current !== null) {
+            const requestedTime = requestedExternalTimeRef.current;
+            requestedExternalTimeRef.current = null;
+
+            const previousTime = lastExternalTimeRef.current;
+            playbackTimeAtStartRef.current = requestedTime;
+            audioContextStartTimeRef.current = null;
+
+            if (
+              videoSinkRef.current &&
+              ((previousTime === null && requestedTime > 0) ||
+                (previousTime !== null && requestedTime < previousTime))
+            ) {
+              await startVideoIterator();
+            } else {
+              const nextFrame = nextFrameRef.current;
+              if (nextFrame && nextFrame.timestamp <= requestedTime) {
+                drawCanvas(nextFrame);
+                nextFrameRef.current = null;
+                await updateNextFrame();
+              }
+            }
+
+            lastExternalTimeRef.current = requestedTime;
+            if (controls !== false && !draggingProgressRef.current) {
+              setCurrentTime(Math.min(requestedTime, total));
+            }
+          }
+        } catch (error) {
+          console.error("Failed to render synchronized media frame:", error);
+          onError?.(error);
+        } finally {
+          externalRenderPendingRef.current = false;
+          if (requestedExternalTimeRef.current !== null) {
+            renderAtTimeRef.current(requestedExternalTimeRef.current);
+          }
+        }
+      })();
+    };
+    renderAtTimeRef.current = renderAtTime;
 
     const initFromGifBuffer = async (buffer: ArrayBuffer) => {
       const { sink, width, height, totalDuration } =
@@ -440,11 +500,10 @@ const MediaBunnyPlayer = React.forwardRef<
       gainNodeRef.current.connect(ctx.destination);
       updateGain();
 
+      await startVideoIterator();
       setReadyState(true);
 
-      await startVideoIterator();
-
-      if (autoPlay) {
+      if (autoPlay && !externalClock) {
         try {
           await play();
         } catch {
@@ -453,8 +512,13 @@ const MediaBunnyPlayer = React.forwardRef<
       }
 
       clearTimers();
-      rafIdRef.current = requestAnimationFrame(() => renderLoop());
-      intervalIdRef.current = window.setInterval(() => renderLoop(false), 500);
+      if (!externalClock) {
+        rafIdRef.current = requestAnimationFrame(() => renderLoop());
+        intervalIdRef.current = window.setInterval(
+          () => renderLoop(false),
+          500
+        );
+      }
       showControlsTemporarily();
     };
 
@@ -694,6 +758,7 @@ const MediaBunnyPlayer = React.forwardRef<
             ? totalDurationRef.current
             : duration || totalDurationRef.current,
         isReady: () => readyRef.current,
+        renderAt: (seconds: number) => renderAtTimeRef.current(seconds),
       }),
       [duration, getPlaybackTime, pause, play, seekToTime]
     );
@@ -734,6 +799,8 @@ const MediaBunnyPlayer = React.forwardRef<
         setCurrentTime(0);
         totalDurationRef.current = 0;
         nextFrameRef.current = null;
+        requestedExternalTimeRef.current = null;
+        lastExternalTimeRef.current = null;
         videoSinkRef.current = null;
         audioSinkRef.current = null;
 
@@ -874,11 +941,11 @@ const MediaBunnyPlayer = React.forwardRef<
         // Audio presence affects controls visibility
         setHasAudio(!!audioTrack);
 
-        setReadyState(true);
         await startVideoIterator();
+        setReadyState(true);
 
         // Autoplay if requested and allowed
-        if (autoPlay) {
+        if (autoPlay && !externalClock) {
           try {
             await play();
           } catch {
@@ -888,11 +955,13 @@ const MediaBunnyPlayer = React.forwardRef<
 
         // Start render loops
         clearTimers();
-        rafIdRef.current = requestAnimationFrame(() => renderLoop());
-        intervalIdRef.current = window.setInterval(
-          () => renderLoop(false),
-          500
-        );
+        if (!externalClock) {
+          rafIdRef.current = requestAnimationFrame(() => renderLoop());
+          intervalIdRef.current = window.setInterval(
+            () => renderLoop(false),
+            500
+          );
+        }
 
         if (!videoSinkRef.current) {
           // audio-only: keep controls visible
@@ -946,7 +1015,7 @@ const MediaBunnyPlayer = React.forwardRef<
         }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [src, srcFormat, autoPlay, loop]);
+    }, [src, srcFormat, autoPlay, loop, externalClock]);
 
     // Update gain when volume/muted changes
     useEffect(() => {

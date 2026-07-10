@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { DeviceType } from "@huggingface/transformers";
 import "./App.css";
-import { BlobWriter, ZipWriter } from "@zip.js/zip.js";
 
-import { ModelSingleton } from "./lib/modelManager";
-import { processGif, processImage, processVideo } from "./lib/fileHandlers";
 import { MODELS, MATTING_MODELS, DEPTH_MODELS } from "./config/models";
 import type {
   BackgroundRemovalResult,
@@ -16,8 +21,6 @@ import type {
   Stage,
 } from "./types";
 import UploadDropzone from "@/components/UploadDropzone";
-import MediaFileCard from "@/components/MediaFileCard";
-import MediaComparisonSlider from "@/components/MediaComparisonSlider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { NumberInput } from "@/components/ui/number-input";
@@ -49,6 +52,14 @@ const modelIds = Object.keys(MODELS) as ModelId[];
 const mattingModelIds = Object.keys(MATTING_MODELS) as MattingModelId[];
 const depthModelIds = Object.keys(DEPTH_MODELS) as DepthModelId[];
 
+// Media previews pull in the video/GIF pipeline, so load them only after a file
+// has been selected. Processing and ZIP modules are similarly imported at the
+// point of use below to keep the initial page lightweight.
+const MediaFileCard = lazy(() => import("@/components/MediaFileCard"));
+const MediaComparisonSlider = lazy(
+  () => import("@/components/MediaComparisonSlider"),
+);
+
 const INITIAL_OPTIONS: ImgProcUserOptions = {
   erosion: 10,
   dilation: 20,
@@ -79,6 +90,11 @@ const createFileInfo = (file: File): FileInfo => {
     result: null,
     status: "pending",
   };
+};
+
+const revokeFileUrls = (file: FileInfo) => {
+  URL.revokeObjectURL(file.previewUrl);
+  if (file.result) URL.revokeObjectURL(file.result.transparentDataUrl);
 };
 
 function App() {
@@ -147,15 +163,19 @@ function App() {
   );
 
   const resetFileStatus = useCallback(() => {
-    setMediaFiles((prev) =>
-      prev.map((file) => ({
+    setMediaFiles((prev) => {
+      for (const file of prev) {
+        if (file.result) URL.revokeObjectURL(file.result.transparentDataUrl);
+      }
+      return prev.map((file) => ({
         ...file,
         status: "pending",
         result: null,
         error: undefined,
         progress: undefined,
-      })),
-    );
+      }));
+    });
+    setPreviewFile(null);
   }, []);
 
   const inference = useCallback(
@@ -167,6 +187,10 @@ function App() {
       setStage("processing");
       setMessage("Processing...");
       try {
+        signal.throwIfAborted();
+        const { processGif, processImage, processVideo } = await import(
+          "./lib/fileHandlers"
+        );
         signal.throwIfAborted();
 
         if (file.file.type.startsWith("image/gif")) {
@@ -248,6 +272,8 @@ function App() {
           );
         };
 
+        const { ModelSingleton } = await import("./lib/modelManager");
+        signal.throwIfAborted();
         const manager = ModelSingleton.getInstance();
         await manager.loadModel(
           "mainModel",
@@ -345,13 +371,14 @@ function App() {
   const handleRemoveFile = useCallback((id: string) => {
     setMediaFiles((prev) => {
       const removed = prev.find((file) => file.id === id);
-      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      if (removed) revokeFileUrls(removed);
       return prev.filter((file) => file.id !== id);
     });
+    setPreviewFile((current) => (current?.id === id ? null : current));
   }, []);
 
   const handleClearAll = useCallback(() => {
-    mediaFiles.forEach((file) => URL.revokeObjectURL(file.previewUrl));
+    mediaFiles.forEach(revokeFileUrls);
     setMediaFiles([]);
     setPreviewFile(null);
     setErrorMsg(null);
@@ -379,6 +406,7 @@ function App() {
     const completed = mediaFiles.filter((file) => file.result);
     if (!completed.length) return;
 
+    const { BlobWriter, ZipWriter } = await import("@zip.js/zip.js");
     const zipWriter = new ZipWriter(new BlobWriter("application/zip"));
     for (const file of completed) {
       if (!file.result) continue;
@@ -790,15 +818,23 @@ function App() {
 
         {mediaFiles.length > 0 && (
           <section className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {mediaFiles.map((file) => (
-              <MediaFileCard
-                key={file.id}
-                info={file}
-                onRemove={handleRemoveFile}
-                onPreview={setPreviewFile}
-                disableActions={isProcessing}
-              />
-            ))}
+            <Suspense
+              fallback={
+                <p className="text-sm text-muted-foreground">
+                  Loading previews...
+                </p>
+              }
+            >
+              {mediaFiles.map((file) => (
+                <MediaFileCard
+                  key={file.id}
+                  info={file}
+                  onRemove={handleRemoveFile}
+                  onPreview={setPreviewFile}
+                  disableActions={isProcessing}
+                />
+              ))}
+            </Suspense>
           </section>
         )}
 
@@ -818,14 +854,16 @@ function App() {
               </Button>
             </div>
 
-            <MediaComparisonSlider
-              key={previewFile.id}
-              firstMedia={previewFile.previewUrl}
-              secondMedia={previewFile.result.transparentDataUrl}
-              firstType={previewFile.type}
-              secondType={previewFile.result.type}
-              className="overflow-hidden rounded-xl shadow-2xl"
-            />
+            <Suspense fallback={null}>
+              <MediaComparisonSlider
+                key={previewFile.id}
+                firstMedia={previewFile.previewUrl}
+                secondMedia={previewFile.result.transparentDataUrl}
+                firstType={previewFile.type}
+                secondType={previewFile.result.type}
+                className="overflow-hidden rounded-xl shadow-2xl"
+              />
+            </Suspense>
           </div>
         )}
       </main>

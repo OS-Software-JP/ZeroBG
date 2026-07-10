@@ -13,26 +13,36 @@ export function bilinearResizeFloat(
   const xRatio = srcWidth / dstWidth;
   const yRatio = srcHeight / dstHeight;
 
+  // Horizontal source positions are identical for every row. Precomputing them
+  // avoids repeated division/floor/min work for every destination pixel.
+  const x1ByDst = new Int32Array(dstWidth);
+  const x2ByDst = new Int32Array(dstWidth);
+  const xWeightByDst = new Float32Array(dstWidth);
+  for (let dstX = 0; dstX < dstWidth; dstX++) {
+    const srcX = dstX * xRatio;
+    const x1 = Math.floor(srcX);
+    x1ByDst[dstX] = x1;
+    x2ByDst[dstX] = Math.min(x1 + 1, srcWidth - 1);
+    xWeightByDst[dstX] = srcX - x1;
+  }
+
   for (let dstY = 0; dstY < dstHeight; dstY++) {
+    const srcY = dstY * yRatio;
+    const y1 = Math.floor(srcY);
+    const y2 = Math.min(y1 + 1, srcHeight - 1);
+    const dy = srcY - y1;
+    const srcRow1 = y1 * srcWidth;
+    const srcRow2 = y2 * srcWidth;
+    const dstRow = dstY * dstWidth;
+
     for (let dstX = 0; dstX < dstWidth; dstX++) {
-      const srcX = dstX * xRatio;
-      const srcY = dstY * yRatio;
-      const x1 = Math.floor(srcX);
-      const y1 = Math.floor(srcY);
-      const x2 = Math.min(x1 + 1, srcWidth - 1);
-      const y2 = Math.min(y1 + 1, srcHeight - 1);
-      const dx = srcX - x1;
-      const dy = srcY - y1;
-      const p11 = srcData[y1 * srcWidth + x1];
-      const p21 = srcData[y1 * srcWidth + x2];
-      const p12 = srcData[y2 * srcWidth + x1];
-      const p22 = srcData[y2 * srcWidth + x2];
-      const value =
-        p11 * (1 - dx) * (1 - dy) +
-        p21 * dx * (1 - dy) +
-        p12 * (1 - dx) * dy +
-        p22 * dx * dy;
-      dstData[dstY * dstWidth + dstX] = value;
+      const x1 = x1ByDst[dstX];
+      const x2 = x2ByDst[dstX];
+      const dx = xWeightByDst[dstX];
+      const top = srcData[srcRow1 + x1] * (1 - dx) + srcData[srcRow1 + x2] * dx;
+      const bottom =
+        srcData[srcRow2 + x1] * (1 - dx) + srcData[srcRow2 + x2] * dx;
+      dstData[dstRow + dstX] = top * (1 - dy) + bottom * dy;
     }
   }
   return dstData;
@@ -277,7 +287,7 @@ export function generateTrimap(
   return new RawImage(trimap, width, height, 1);
 }
 
-// 分離可能なカーネルを使用した最適化版モルフォロジー演算
+// 二値画像向けの分離可能なモルフォロジー演算
 function morphologyOp(
   image: Uint8Array,
   width: number,
@@ -285,47 +295,71 @@ function morphologyOp(
   kernelSize: number,
   operation: "erode" | "dilate"
 ): Uint8Array {
-  // 水平パス → 垂直パス の2段階処理で計算量をO(n²)からO(2n)に削減
+  // スライディングウィンドウ内の前景数だけを更新することで、カーネル
+  // サイズに依存する内側ループをなくし、各パスを O(width * height) にする。
   const temp = new Uint8Array(image.length);
   const result = new Uint8Array(image.length);
   const half = Math.floor(kernelSize / 2);
   const isErode = operation === "erode";
-  const initVal = isErode ? 255 : 0;
-  const compareFn = isErode ? Math.min : Math.max;
 
   // 水平パス
   for (let y = 0; y < height; y++) {
     const rowStart = y * width;
+    let windowStart = 0;
+    let windowEnd = -1;
+    let foregroundCount = 0;
 
     for (let x = 0; x < width; x++) {
-      let val = initVal;
       const xStart = Math.max(0, x - half);
       const xEnd = Math.min(width - 1, x + half);
 
-      // 境界チェックを外側で行い、内側ループを高速化
-      for (let kx = xStart; kx <= xEnd; kx++) {
-        val = compareFn(val, image[rowStart + kx]);
+      while (windowEnd < xEnd) {
+        windowEnd++;
+        if (image[rowStart + windowEnd] !== 0) foregroundCount++;
+      }
+      while (windowStart < xStart) {
+        if (image[rowStart + windowStart] !== 0) foregroundCount--;
+        windowStart++;
       }
 
-      temp[rowStart + x] = val;
+      const windowSize = xEnd - xStart + 1;
+      temp[rowStart + x] = isErode
+        ? foregroundCount === windowSize
+          ? 255
+          : 0
+        : foregroundCount > 0
+          ? 255
+          : 0;
     }
   }
 
   // 垂直パス
-  for (let y = 0; y < height; y++) {
-    const yStart = Math.max(0, y - half);
-    const yEnd = Math.min(height - 1, y + half);
-    const rowStart = y * width;
+  for (let x = 0; x < width; x++) {
+    let windowStart = 0;
+    let windowEnd = -1;
+    let foregroundCount = 0;
 
-    for (let x = 0; x < width; x++) {
-      let val = initVal;
+    for (let y = 0; y < height; y++) {
+      const yStart = Math.max(0, y - half);
+      const yEnd = Math.min(height - 1, y + half);
 
-      // 列方向の走査
-      for (let ky = yStart; ky <= yEnd; ky++) {
-        val = compareFn(val, temp[ky * width + x]);
+      while (windowEnd < yEnd) {
+        windowEnd++;
+        if (temp[windowEnd * width + x] !== 0) foregroundCount++;
+      }
+      while (windowStart < yStart) {
+        if (temp[windowStart * width + x] !== 0) foregroundCount--;
+        windowStart++;
       }
 
-      result[rowStart + x] = val;
+      const windowSize = yEnd - yStart + 1;
+      result[y * width + x] = isErode
+        ? foregroundCount === windowSize
+          ? 255
+          : 0
+        : foregroundCount > 0
+          ? 255
+          : 0;
     }
   }
 

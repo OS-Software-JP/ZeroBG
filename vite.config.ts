@@ -13,8 +13,17 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("@huggingface/transformers")) return "transformers";
-          if (id.includes("onnxruntime") || id.includes("ort"))
+          const normalizedId = id.replaceAll("\\", "/");
+          if (
+            normalizedId.includes(
+              "/node_modules/@huggingface/transformers/",
+            )
+          )
+            return "transformers";
+          if (
+            normalizedId.includes("/node_modules/onnxruntime-web/") ||
+            normalizedId.includes("/node_modules/onnxruntime-common/")
+          )
             return "onnxruntime";
         },
       },
@@ -24,9 +33,6 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
-  },
-  optimizeDeps: {
-    exclude: ["@ffmpeg/ffmpeg", "@ffmpeg/util"],
   },
   server: {
     headers: {

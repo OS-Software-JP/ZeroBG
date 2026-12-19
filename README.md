@@ -11,11 +11,5 @@ Hugging Face Transformers.js を使用して画像/動画から背景を除去�
 - Matting処理による高精度化
 - (実験的) Depthモデルによる深度推定結果を重ね合わせることで、一部のケースで精度向上
 
-## BEN3の使い方
-`Main Model` で `BEN3` を選び、`Device` で `WEBGPU` または `WASM` を選択します。
-初回の処理時に[公式の公開版BEN3](https://huggingface.co/PramaLLC/BEN3)（ONNX、約432 MB）をダウンロードします。画像や動画はブラウザ内で処理します。
-
-公開版では、各フレームについて3つの候補から評価スコアが最も高いマスクを使います。商用版のマスク融合機能は含まれません。
-
 ## デモ
 [GitHub Pages](https://os-software-jp.github.io/ZeroBG/)

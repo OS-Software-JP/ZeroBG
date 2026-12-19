@@ -1,7 +1,9 @@
 // src/lib/coreProcessor.ts
 
 import { RawImage, Tensor } from "@huggingface/transformers";
+import { BEN3_MODEL_ID } from "../config/models";
 import type { ModelInstance, ImgProcUserOptions } from "../types";
+import { selectBen3Mask } from "./ben3";
 import { optimizeImageSize, overlayImages, generateTrimap } from "./imageUtils";
 import { ModelSingleton } from "./modelManager";
 import { processCartoonSegmentation } from "./cartoonSegmentation";
@@ -22,7 +24,10 @@ async function runInferenceAndProcess(
   };
 
   const outputs = await model(modelInputs);
-  let mask: Tensor = outputs[outputNames[0]];
+  let mask: Tensor =
+    modelInstance.id === BEN3_MODEL_ID
+      ? selectBen3Mask(outputs)
+      : outputs[outputNames[0]];
 
   if (!mask) {
     throw new Error(

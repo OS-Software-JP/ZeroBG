@@ -72,6 +72,8 @@ const INITIAL_OPTIONS: ImgProcUserOptions = {
 const formatModelLabel = (id: string) =>
   (id.match(/\/(.+)/)?.[1] ?? id).replace(/-ONNX$/, "");
 
+const outputExtensions = { gif: "gif", image: "png", video: "webm" };
+
 const createFileInfo = (file: File): FileInfo => {
   const type =
     file.type === "image/gif"
@@ -79,13 +81,11 @@ const createFileInfo = (file: File): FileInfo => {
       : file.type.startsWith("image/")
         ? "image"
         : "video";
-  const ext = { gif: "gif", image: "png", video: "webm" }[type];
-
   return {
     id: `${Date.now()}-${Math.random()}`,
     file,
     type,
-    ext,
+    ext: outputExtensions[type],
     previewUrl: URL.createObjectURL(file),
     result: null,
     status: "pending",
@@ -122,7 +122,7 @@ function App() {
     [mediaFiles],
   );
 
-  const isProcessing = stage === "processing";
+  const isProcessing = stage === "loading" || stage === "processing";
   const isReady = stage === "ready";
   const uploadDisabled = !isReady && stage !== "pending";
   const runDisabled = !isReady || pendingFiles.length === 0;
@@ -141,6 +141,7 @@ function App() {
   }, [availableDevices, device]);
 
   useEffect(() => {
+    if (isProcessing) return;
     if (pendingFiles.length === 0) {
       setStage("pending");
       setMessage("Pending");
@@ -148,10 +149,9 @@ function App() {
       return;
     }
 
-    if (stage === "processing") return;
     setStage("ready");
     setMessage("Ready");
-  }, [pendingFiles, stage]);
+  }, [pendingFiles, isProcessing]);
 
   const updateMediaFile = useCallback(
     (id: string, updates: Partial<FileInfo>) => {
@@ -255,6 +255,7 @@ function App() {
       const signal = abortControllerRef.current.signal;
 
       setStage("loading");
+      setMessage("Loading model...");
       setErrorMsg(null);
 
       try {
@@ -282,6 +283,7 @@ function App() {
           undefined,
           createLoadingCallback("model"),
         );
+        signal.throwIfAborted();
         await manager.loadModel(
           "mattingModel",
           mattingModelId,
@@ -289,6 +291,7 @@ function App() {
           undefined,
           createLoadingCallback("matting model"),
         );
+        signal.throwIfAborted();
         await manager.loadModel(
           "depthModel",
           depthModelId,
@@ -296,9 +299,12 @@ function App() {
           undefined,
           createLoadingCallback("depth model"),
         );
+        signal.throwIfAborted();
         setStage("ready");
         setMessage("Ready");
       } catch (error) {
+        abortControllerRef.current = null;
+        setIsCancelling(false);
         if (error instanceof DOMException && error.name === "AbortError") {
           setStage("ready");
           setMessage("Cancelled");
@@ -324,6 +330,7 @@ function App() {
           const result = await inference(file, runOptions, signal);
           updateMediaFile(file.id, {
             result,
+            ext: outputExtensions[result.type],
             status: "completed",
             progress: undefined,
           });

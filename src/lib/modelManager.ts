@@ -8,7 +8,13 @@ import {
   type DataType,
   type DeviceType,
 } from "@huggingface/transformers";
-import { MODELS, MATTING_MODELS, DEPTH_MODELS } from "../config/models";
+import {
+  BEN3_MODEL_ID,
+  MODELS,
+  MATTING_MODELS,
+  DEPTH_MODELS,
+} from "../config/models";
+import { loadBen3 } from "./ben3";
 import type {
   ModelConfig,
   ModelInstance,
@@ -105,15 +111,19 @@ export class ModelSingleton {
     progress_callback ??= () => {};
 
     // モデルとプロセッサをロード
-    const [model, processor] = await Promise.all([
-      AutoModel.from_pretrained(modelId, {
-        device,
-        dtype,
-        progress_callback: (progress: any) =>
-          progress_callback({ ...progress, stage: "loading" }),
-      }),
-      AutoProcessor.from_pretrained(modelId),
-    ]);
+    const modelOptions = {
+      device,
+      dtype,
+      progress_callback: (progress: any) =>
+        progress_callback({ ...progress, stage: "loading" }),
+    };
+    const [model, processor] =
+      modelId === BEN3_MODEL_ID
+        ? await loadBen3(modelOptions)
+        : await Promise.all([
+            AutoModel.from_pretrained(modelId, modelOptions),
+            AutoProcessor.from_pretrained(modelId),
+          ]);
 
     // Refinerモデルをロード（メインモデルでrefinerConfigがある場合のみ）
     let refinerModel: PreTrainedModel | undefined;

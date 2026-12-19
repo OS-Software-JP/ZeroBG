@@ -1,8 +1,16 @@
 // src/config/models.ts
 import type { ModelConfig } from "../types";
 
+export const BEN3_MODEL_ID = "PramaLLC/BEN3";
+
 export const MODELS = {
   "OS-Software/InSPyReNet-SwinB-Plus-Ultra-ONNX": {
+    devices: {
+      webgpu: { dtype: "fp32" },
+      wasm: { dtype: "fp32" },
+    },
+  },
+  [BEN3_MODEL_ID]: {
     devices: {
       webgpu: { dtype: "fp32" },
       wasm: { dtype: "fp32" },
